@@ -12,13 +12,42 @@ concurrency:
 
 jobs:
   sync:
-    if: github.repository == 'hahaen/IceTV' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'hahaen/IceTV'
+      && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    permissions:
-      contents: write
+    env:
+      UPSTREAM_REPOSITORY: naseaoi/IceTV
+      FORK_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
     steps:
-      - name: Sync main with naseaoi/IceTV
+      - name: Create a GitHub App token for this fork
+        id: app_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.UPSTREAM_SYNC_APP_ID }}
+          private-key: ${{ secrets.UPSTREAM_SYNC_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+
+      - name: Sync the default branch
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api --method POST "repos/${GITHUB_REPOSITORY}/merge-upstream" --raw-field branch=main
+          GH_TOKEN: ${{ steps.app_token.outputs.token }}
+        shell: bash
+        run: |
+          upstream_branch=$(git ls-remote --symref "https://github.com/${UPSTREAM_REPOSITORY}.git" HEAD |
+            awk '$1 == "ref:" && $3 == "HEAD" { sub(/^refs\/heads\//, "", $2); print $2 }')
+
+          if [[ -z "$upstream_branch" || "$upstream_branch" != "$FORK_DEFAULT_BRANCH" ]]; then
+            printf 'Upstream default branch "%s" differs from fork default branch "%s".\n' \
+              "$upstream_branch" "$FORK_DEFAULT_BRANCH" >&2
+            exit 1
+          fi
+
+          gh api --method POST "repos/${GITHUB_REPOSITORY}/merge-upstream" \
+            --raw-field "branch=${upstream_branch}"
+
+      - name: Report GitHub App authorization failure
+        if: failure() && steps.app_token.outcome == 'failure'
+        run: |
+          echo "::error title=Upstream sync authorization failed::Check the App ID and private key, and confirm the GitHub App is installed on this fork with Contents and Workflows write access."
